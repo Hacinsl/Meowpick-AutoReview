@@ -22,7 +22,7 @@ func InitFileLogger() error {
 		if err != nil {
 			return err
 		}
-		fileLogger = log.New(file, "", log.LstdFlags|log.Lshortfile|log.LUTC)
+		fileLogger = log.New(file, "", log.LstdFlags)
 		return nil
 	}
 	return nil
@@ -64,5 +64,5 @@ func Debug(format string, args ...any) {
 }
 
 func init() {
-	logger = log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
+	logger = log.New(os.Stdout, "", log.LstdFlags)
 }

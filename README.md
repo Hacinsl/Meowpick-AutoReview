@@ -56,7 +56,7 @@ go build -o Meowpick-AutoReview.exe .
 .\Meowpick-AutoReview.exe
 ```
 
-程序读取当前工作目录下的 `config.json`，日志同时输出到标准输出与同目录的 `log.log`（UTC 时间，追加写入，每次运行新增记录）。
+程序读取当前工作目录下的 `config.json`，日志同时输出到标准输出与同目录的 `log.log`。
 
 ## 配置 `config.json`
 
@@ -115,7 +115,7 @@ curl.exe -X POST "https://ecnusso.hacinsl.top/register" -H "Content-Type: applic
 
 - 启动流程：读取配置 → 换取管理员 JWT → 分页拉取全部待审核提案 → 初始化 byyt 教务客户端 → 逐条审核。通过的提案调用通过接口并提交自动修正后的 `finalCourse`；未通过的提案附带固定提示语（`[自动审核] 您好，该提案未通过自动审核，原因：…… 请核对信息后再次尝试，感谢您的贡献！`）调用拒绝接口。
 - 单条提案审核、通过或拒绝失败不会中断其余提案，该提案保持待审核状态，留待下次运行重试。只要有提案处理失败，进程退出码为 `1`；全部成功退出码为 `0`。
-- 审核结论与失败原因都会写入日志；`log.log` 按追加方式记录，时间使用 UTC。
+- 审核结论与失败原因都会写入日志；`log.log` 按追加方式记录，时间使用设备本地时区。
 - DEBUG 日志默认关闭，可在代码中把 `log.EnableDebug` 指向 `true` 打开。
 
 ## 测试
