@@ -1,0 +1,6 @@
+github.com/Hacinsl/byytAPI v0.1.2 h1:SMQdlVpodRVvqOCwmc2NoJPkKrzfoK875A1v2ofFmjQ=
+github.com/Hacinsl/byytAPI v0.1.2/go.mod h1:vCY+h6jksMQhOzbwfsBTl5xUKXab3LSFhUEZfzcqAko=
+github.com/Hacinsl/httpUtils v0.1.1 h1:ghvDO23abkStloFX5+DWtIhcpPta/otarJXJ3YZTGEc=
+github.com/Hacinsl/httpUtils v0.1.1/go.mod h1:gyX8N2yDM2uzqcgIfXaT5BkcgTavtAop07H3LnVnE44=
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
