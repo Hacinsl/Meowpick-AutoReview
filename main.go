@@ -42,6 +42,11 @@ func run() int {
 	}
 	log.Info("Fetched %d pending proposal(s)", len(list.Proposals))
 
+	if len(list.Proposals) == 0 {
+		log.Info("No pending proposals, exiting")
+		return 0
+	}
+
 	if _, err = getByytClient(); err != nil {
 		log.Error("Failed to initialize byyt client: %s", err)
 		panic(fmt.Errorf("Failed to initialize byyt client: %w", err))
