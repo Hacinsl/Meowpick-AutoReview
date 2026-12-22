@@ -12,27 +12,26 @@ import (
 // 需要配置 meowAPIBase 与 meowAPIKey，配置不完整时跳过。
 func TestMeowAdminLoginAndListPending(t *testing.T) {
 	conf := realTestConfig(t)
-	c = conf
 
 	debug := false
 	log.EnableDebug = &debug
 
-	session, err := getAdminSession()
-	if err != nil {
+	client := NewMeowClient(conf)
+	if err := client.Login(); err != nil {
 		if strings.Contains(err.Error(), "not configured") {
 			t.Skipf("set meowAPIBase and meowAPIKey to run admin login test: %v", err)
 		}
 		t.Fatalf("Failed to exchange api key for token: %v", err)
 	}
-	if strings.TrimSpace(session.Token) == "" {
+	if strings.TrimSpace(client.Token()) == "" {
 		t.Fatal("Admin session token is empty")
 	}
-	if strings.TrimSpace(session.UserID) == "" {
+	if strings.TrimSpace(client.UserID()) == "" {
 		t.Fatal("Admin session user ID is empty")
 	}
-	log.Info("Admin login succeeded: userId=%s", session.UserID)
+	log.Info("Admin login succeeded: userId=%s", client.UserID())
 
-	list, err := listPendingProposals(session)
+	list, err := client.ListPending()
 	if err != nil {
 		t.Fatalf("Failed to list pending proposals with admin token: %v", err)
 	}
@@ -51,31 +50,26 @@ func TestMeowAdminLoginAndListPending(t *testing.T) {
 // 需要配置 meowAPIBase 与 meowAPIKey，配置不完整时跳过。
 func TestMeowReviewPendingProposals(t *testing.T) {
 	conf := realTestConfig(t)
-	c = conf
 
 	// 日志只保留 INFO 及以上等级，避免其他测试打开过的 DEBUG 日志影响输出
 	debug := true
 	log.EnableDebug = &debug
 
-	// 重置懒加载的 byyt 客户端，避免复用其他测试留下的状态
-	byytClientMu.Lock()
-	byytClient = nil
-	byytClientMu.Unlock()
-
-	session, err := getAdminSession()
-	if err != nil {
+	client := NewMeowClient(conf)
+	if err := client.Login(); err != nil {
 		if strings.Contains(err.Error(), "not configured") {
 			t.Skipf("set meowAPIBase and meowAPIKey to run pending proposal review: %v", err)
 		}
 		t.Fatalf("Failed to get admin session: %v", err)
 	}
 
-	list, err := listPendingProposals(session)
+	list, err := client.ListPending()
 	if err != nil {
 		t.Fatalf("Failed to list proposals: %v", err)
 	}
 	log.Info("Fetched %d pending proposal(s)", len(list.Proposals))
 
+	reviewer := NewReviewer(NewLessonRepo(conf), NewTeacherTitleService(conf))
 	var passedCount, rejectedCount, errorCount int
 	for i, p := range list.Proposals {
 		if p == nil {
@@ -84,19 +78,19 @@ func TestMeowReviewPendingProposals(t *testing.T) {
 		}
 		log.Info("Reviewing proposal #%d: id=%s title=%q", i+1, p.ID, strings.TrimSpace(p.Title))
 
-		passed, reason, err := reviewProposal(p)
+		result, err := reviewer.Review(p)
 		if err != nil {
 			errorCount++
 			log.Info("Proposal %s review error: %v", p.ID, err)
 			continue
 		}
 
-		if passed {
+		if result.Passed {
 			passedCount++
 		} else {
 			rejectedCount++
 		}
-		log.Info("Proposal %s review opinion: %s", p.ID, buildReviewOpinion(p, passed, reason))
+		log.Info("Proposal %s review opinion: %s", p.ID, buildReviewOpinion(p, result.Passed, result.Reason))
 	}
 
 	log.Info("Review finished: %d passed, %d rejected, %d error(s)",

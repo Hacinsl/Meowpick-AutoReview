@@ -137,7 +137,7 @@ go test -short -v -count=1 ./...
 
 ### 集成测试
 
-集成测试与主程序共用当前目录下的 `config.json`（通过 `getConfig()` 读取）。`config.json` 不存在或不可读时测试自动跳过；`config.json` 中为空的字段可用环境变量补齐：
+集成测试与主程序共用当前目录下的 `config.json`（通过 `LoadConfig("config.json")` 读取）。`config.json` 不存在或不可读时测试自动跳过；`config.json` 中为空的字段可用环境变量补齐：
 
 | config.json 字段 | 环境变量 | 默认值 |
 | --- | --- | --- |

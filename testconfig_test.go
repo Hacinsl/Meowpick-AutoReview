@@ -10,12 +10,12 @@ import (
 // 字段优先取自 config.json，仅在配置为空时用环境变量补齐，
 // 这样测试与程序主体使用同一份配置。
 // -short 模式或 config.json 不可读时跳过测试。
-func realTestConfig(t *testing.T) *config {
+func realTestConfig(t *testing.T) *Config {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping real integration tests in short mode")
 	}
-	conf, err := getConfig()
+	conf, err := LoadConfig("config.json")
 	if err != nil {
 		t.Skipf("skip real integration tests: %v", err)
 	}
@@ -30,7 +30,6 @@ func realTestConfig(t *testing.T) *config {
 		conf.DsAPIBase = "https://api.deepseek.com"
 	}
 
-	c = conf
 	return conf
 }
 

@@ -11,7 +11,7 @@ import (
 // 所需字段 dsAPIKey、dsAPIBase、uuid、ssoServerAPIBase 从 config.json 读取，
 // 配置为空时可用环境变量 DEEPSEEK_API_KEY / DEEPSEEK_API_BASE / BYYT_UUID / BYYT_SSO_BASE 补齐。
 // 这些测试会产生费用，测试较短时可用 go test -short 跳过。
-func reviewProposalRealConfig(t *testing.T) *config {
+func reviewProposalRealConfig(t *testing.T) *Config {
 	t.Helper()
 	conf := realTestConfig(t)
 	if strings.TrimSpace(conf.DsAPIKey) == "" {
@@ -20,17 +20,19 @@ func reviewProposalRealConfig(t *testing.T) *config {
 	if strings.TrimSpace(conf.Uuid) == "" || strings.TrimSpace(conf.SsoServerAPIBase) == "" {
 		t.Skip("set uuid and ssoServerAPIBase in config.json to run real review tests")
 	}
-
-	// 重置懒加载的 byyt 客户端，避免复用其他测试留下的状态
-	byytClientMu.Lock()
-	byytClient = nil
-	byytClientMu.Unlock()
 	return conf
+}
+
+// newTestReviewer 根据真实配置创建审核器。
+func newTestReviewer(t *testing.T, conf *Config) *Reviewer {
+	t.Helper()
+	return NewReviewer(NewLessonRepo(conf), NewTeacherTitleService(conf))
 }
 
 // TestReviewProposalReal 测试真实提案审核结果
 func TestReviewProposalReal(t *testing.T) {
-	reviewProposalRealConfig(t)
+	conf := reviewProposalRealConfig(t)
+	reviewer := newTestReviewer(t, conf)
 	debug := true
 	log.EnableDebug = &debug
 
@@ -274,10 +276,11 @@ func TestReviewProposalReal(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			proposal := tc.proposal
-			passed, reason, err := reviewProposal(proposal)
+			result, err := reviewer.Review(proposal)
 			if err != nil {
-				t.Fatalf("reviewProposal error: %v", err)
+				t.Fatalf("reviewer.Review error: %v", err)
 			}
+			passed, reason := result.Passed, result.Reason
 
 			if tc.wantPassed {
 				if !passed {

@@ -14,7 +14,7 @@ import (
 // 配置为空时可用环境变量 DEEPSEEK_API_KEY / DEEPSEEK_API_BASE 补齐，
 // dsAPIBase 最终默认 https://api.deepseek.com。
 // 这些测试会真实调用 Chat Completion、联网搜索与网页抓取接口，可能产生费用。
-func teacherTitleRealConfig(t *testing.T) *config {
+func teacherTitleRealConfig(t *testing.T) *Config {
 	t.Helper()
 	conf := realTestConfig(t)
 	if strings.TrimSpace(conf.DsAPIKey) == "" {
@@ -79,13 +79,11 @@ func TestGetTeacherTitleMaxRoundsLeavesEmpty(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldConfig := c
-	c = &config{DsAPIBase: srv.URL, DsAPIKey: "test-key"}
-	defer func() { c = oldConfig }()
+	svc := NewTeacherTitleService(&Config{DsAPIBase: srv.URL, DsAPIKey: "test-key"})
 
-	title, err := getTeacherTitle("宋宁")
+	title, err := svc.ResolveTitle("宋宁")
 	if err != nil {
-		t.Fatalf("getTeacherTitle error: %v", err)
+		t.Fatalf("ResolveTitle error: %v", err)
 	}
 	if title != "" {
 		t.Fatalf("达到轮次上限后应返回空字符串，实际返回 %q", title)
@@ -124,16 +122,14 @@ func TestCleanTeacherNameSingleTurn(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldConfig := c
-	c = &config{DsAPIBase: srv.URL, DsAPIKey: "test-key"}
-	defer func() { c = oldConfig }()
+	svc := NewTeacherTitleService(&Config{DsAPIBase: srv.URL, DsAPIKey: "test-key"})
 
-	cleaned, title, err := cleanTeacherName("袁龙图特聘研究员")
+	cleaned, title, err := svc.CleanName("袁龙图特聘研究员")
 	if err != nil {
-		t.Fatalf("cleanTeacherName error: %v", err)
+		t.Fatalf("CleanName error: %v", err)
 	}
 	if cleaned != "袁龙图" || title != "特聘研究员" {
-		t.Fatalf("cleanTeacherName = (%q, %q), want (%q, %q)", cleaned, title, "袁龙图", "特聘研究员")
+		t.Fatalf("CleanName = (%q, %q), want (%q, %q)", cleaned, title, "袁龙图", "特聘研究员")
 	}
 	if got := int(atomic.LoadInt32(&chatCalls)); got != 1 {
 		t.Fatalf("chat 调用次数 = %d，期望 1", got)
@@ -159,18 +155,17 @@ func TestCleanTeacherNameRejectsRewrittenName(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldConfig := c
-	c = &config{DsAPIBase: srv.URL, DsAPIKey: "test-key"}
-	defer func() { c = oldConfig }()
+	svc := NewTeacherTitleService(&Config{DsAPIBase: srv.URL, DsAPIKey: "test-key"})
 
-	if _, _, err := cleanTeacherName("袁龙图讲师"); err == nil {
+	if _, _, err := svc.CleanName("袁龙图讲师"); err == nil {
 		t.Fatal("模型改写姓名时应返回错误")
 	}
 }
 
 // TestGetTeacherTitleReal 验证真实场景下 Agent 能通过联网搜索与抓取查明教师职称。
 func TestGetTeacherTitleReal(t *testing.T) {
-	teacherTitleRealConfig(t)
+	conf := teacherTitleRealConfig(t)
+	svc := NewTeacherTitleService(conf)
 
 	cases := []struct {
 		name           string
@@ -192,9 +187,9 @@ func TestGetTeacherTitleReal(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			title, err := getTeacherTitle(tc.teacher)
+			title, err := svc.ResolveTitle(tc.teacher)
 			if err != nil {
-				t.Fatalf("getTeacherTitle(%q) error: %v", tc.teacher, err)
+				t.Fatalf("ResolveTitle(%q) error: %v", tc.teacher, err)
 			}
 			t.Logf("教师 %q 查询到的职称: %q", tc.teacher, title)
 

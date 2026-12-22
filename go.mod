@@ -7,3 +7,5 @@ require (
 	github.com/Hacinsl/httpUtils v0.1.1
 	github.com/google/uuid v1.6.0
 )
+
+require github.com/sashabaranov/go-openai v1.44.0

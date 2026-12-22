@@ -1,85 +1,26 @@
 package main
 
 import (
-	"fmt"
-	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Hacinsl/Meowpick-AutoReview/log"
-	httputils "github.com/Hacinsl/httpUtils"
 )
 
 // historyReviewSampleSize 历史已审核提案抽样数量
 const historyReviewSampleSize = 20
 
-// proposalListData 对应后端 dto.ListProposalResp 的 data 部分
-type proposalListData struct {
-	Total     int64       `json:"total"`
-	Proposals []*Proposal `json:"proposals"`
-}
-
-type proposalListResponse struct {
-	Code int              `json:"code"`
-	Msg  string           `json:"msg"`
-	Data proposalListData `json:"data"`
-}
-
-// listProposalsByStatus 按状态分页查询提案（只读接口 GET /api/proposal/list）。
-// 管理员可以按 status 筛选 approved、rejected 等状态。
-func listProposalsByStatus(session *AdminSession, status string, page, pageSize int64) (*proposalListData, error) {
-	if session == nil || strings.TrimSpace(session.Token) == "" {
-		return nil, fmt.Errorf("admin session is empty")
-	}
-	if c == nil || strings.TrimSpace(c.MeowAPIBase) == "" {
-		return nil, fmt.Errorf("meowAPIBase is not configured")
-	}
-	if page < 1 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > 100 {
-		pageSize = 10
-	}
-
-	form := url.Values{
-		"status":   {status},
-		"page":     {strconv.FormatInt(page, 10)},
-		"pageSize": {strconv.FormatInt(pageSize, 10)},
-	}
-	headers := map[string]string{
-		"Authorization": "Bearer " + session.Token,
-	}
-	apiBaseURL := strings.TrimRight(strings.TrimSpace(c.MeowAPIBase), "/")
-
-	resp, err := httputils.Get[proposalListResponse](
-		apiBaseURL+"/api/proposal/list", &form, nil, &headers,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("request proposal list: %w", err)
-	}
-	if resp.Code != 0 {
-		return nil, fmt.Errorf("api error code=%d msg=%s", resp.Code, resp.Msg)
-	}
-
-	data := resp.Data
-	if data.Proposals == nil {
-		data.Proposals = []*Proposal{}
-	}
-	return &data, nil
-}
-
 // fetchReviewedHistoryProposals 抓取已通过和已拒绝的历史提案并交替合并，
 // 使样本同时覆盖两种审核结论，最多返回 limit 条。
-func fetchReviewedHistoryProposals(session *AdminSession, limit int) ([]*Proposal, error) {
+func fetchReviewedHistoryProposals(client *MeowClient, limit int) ([]*Proposal, error) {
 	if limit <= 0 {
 		return []*Proposal{}, nil
 	}
-	approved, err := listProposalsByStatus(session, "approved", 1, int64(limit))
+	approved, err := client.ListByStatus("approved", 1, int64(limit))
 	if err != nil {
 		return nil, err
 	}
-	rejected, err := listProposalsByStatus(session, "rejected", 1, int64(limit))
+	rejected, err := client.ListByStatus("rejected", 1, int64(limit))
 	if err != nil {
 		return nil, err
 	}
@@ -107,25 +48,19 @@ func fetchReviewedHistoryProposals(session *AdminSession, limit int) ([]*Proposa
 // 需要配置 meowAPIBase、meowAPIKey、uuid、ssoServerAPIBase，配置不完整时跳过。
 func TestReviewHistoryProposals(t *testing.T) {
 	conf := realTestConfig(t)
-	c = conf
 
 	debug := false
 	log.EnableDebug = &debug
 
-	// 重置懒加载的 byyt 客户端，避免复用其他测试留下的状态
-	byytClientMu.Lock()
-	byytClient = nil
-	byytClientMu.Unlock()
-
-	session, err := getAdminSession()
-	if err != nil {
+	client := NewMeowClient(conf)
+	if err := client.Login(); err != nil {
 		if strings.Contains(err.Error(), "not configured") {
 			t.Skipf("set meowAPIBase and meowAPIKey to run history review test: %v", err)
 		}
 		t.Fatalf("Failed to get admin session: %v", err)
 	}
 
-	proposals, err := fetchReviewedHistoryProposals(session, historyReviewSampleSize)
+	proposals, err := fetchReviewedHistoryProposals(client, historyReviewSampleSize)
 	if err != nil {
 		t.Fatalf("Failed to fetch reviewed proposals: %v", err)
 	}
@@ -136,6 +71,7 @@ func TestReviewHistoryProposals(t *testing.T) {
 		t.Logf("Only %d reviewed proposal(s) available", len(proposals))
 	}
 
+	reviewer := NewReviewer(NewLessonRepo(conf), NewTeacherTitleService(conf))
 	var matchedCount, mismatchCount, errorCount int
 	for i, p := range proposals {
 		if p == nil {
@@ -168,12 +104,13 @@ func TestReviewHistoryProposals(t *testing.T) {
 			teacherNames = strings.Join(names, "、")
 		}
 
-		passed, reason, err := reviewProposal(p)
+		result, err := reviewer.Review(p)
 		if err != nil {
 			errorCount++
 			t.Errorf("提案 #%d (%s) 审核调用失败：%v", i+1, p.ID, err)
 			continue
 		}
+		passed, reason := result.Passed, result.Reason
 
 		if passed == expectedPassed {
 			matchedCount++
