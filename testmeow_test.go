@@ -54,7 +54,7 @@ func TestMeowReviewPendingProposals(t *testing.T) {
 	c = conf
 
 	// 日志只保留 INFO 及以上等级，避免其他测试打开过的 DEBUG 日志影响输出
-	debug := false
+	debug := true
 	log.EnableDebug = &debug
 
 	// 重置懒加载的 byyt 客户端，避免复用其他测试留下的状态

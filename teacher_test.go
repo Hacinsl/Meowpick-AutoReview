@@ -23,13 +23,26 @@ func teacherTitleRealConfig(t *testing.T) *config {
 	return conf
 }
 
-func teacherTitleIsAllowed(title string) bool {
-	for _, allowed := range teacherTitleAllowedTitles {
-		if title == allowed {
-			return true
+// TestTeacherTitleParseAnswerAllowsCustomTitle 验证解析职称时不再限定固定列表，
+// 列表外的职称可原样返回，但解释性文字与无法确认的回答会被拒绝。
+func TestTeacherTitleParseAnswerAllowsCustomTitle(t *testing.T) {
+	cases := []struct {
+		content string
+		want    string
+		ok      bool
+	}{
+		{content: "特聘研究员", want: "特聘研究员", ok: true},
+		{content: `{"title":"长聘教授"}`, want: "长聘教授", ok: true},
+		{content: "根据官网该教师为教授", ok: false},
+		{content: "无法确定", ok: false},
+		{content: "", ok: false},
+	}
+	for _, tc := range cases {
+		got, ok := teacherTitleParseAnswer(tc.content)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("teacherTitleParseAnswer(%q) = (%q, %v), want (%q, %v)", tc.content, got, ok, tc.want, tc.ok)
 		}
 	}
-	return false
 }
 
 // TestGetTeacherTitleMaxRoundsLeavesEmpty 验证到达工具调用轮次上限后直接留空，
@@ -82,6 +95,79 @@ func TestGetTeacherTitleMaxRoundsLeavesEmpty(t *testing.T) {
 	}
 }
 
+// TestCleanTeacherNameSingleTurn 验证职称清洗只发起一次不带工具的单轮对话，
+// 并能剥离用户自定义的职称后缀。
+func TestCleanTeacherNameSingleTurn(t *testing.T) {
+	var chatCalls int32
+	var sawTools atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		atomic.AddInt32(&chatCalls, 1)
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if _, ok := req["tools"]; ok {
+			sawTools.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"finish_reason": "stop",
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": `{"name":"袁龙图","title":"特聘研究员"}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	oldConfig := c
+	c = &config{DsAPIBase: srv.URL, DsAPIKey: "test-key"}
+	defer func() { c = oldConfig }()
+
+	cleaned, title, err := cleanTeacherName("袁龙图特聘研究员")
+	if err != nil {
+		t.Fatalf("cleanTeacherName error: %v", err)
+	}
+	if cleaned != "袁龙图" || title != "特聘研究员" {
+		t.Fatalf("cleanTeacherName = (%q, %q), want (%q, %q)", cleaned, title, "袁龙图", "特聘研究员")
+	}
+	if got := int(atomic.LoadInt32(&chatCalls)); got != 1 {
+		t.Fatalf("chat 调用次数 = %d，期望 1", got)
+	}
+	if sawTools.Load() {
+		t.Fatal("职称清洗请求不应携带 tools")
+	}
+}
+
+// TestCleanTeacherNameRejectsRewrittenName 验证模型改写姓名（非原姓名前缀）时判定为无效结果。
+func TestCleanTeacherNameRejectsRewrittenName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"finish_reason": "stop",
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": `{"name":"刘龙图","title":"讲师"}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	oldConfig := c
+	c = &config{DsAPIBase: srv.URL, DsAPIKey: "test-key"}
+	defer func() { c = oldConfig }()
+
+	if _, _, err := cleanTeacherName("袁龙图讲师"); err == nil {
+		t.Fatal("模型改写姓名时应返回错误")
+	}
+}
+
 // TestGetTeacherTitleReal 验证真实场景下 Agent 能通过联网搜索与抓取查明教师职称。
 func TestGetTeacherTitleReal(t *testing.T) {
 	teacherTitleRealConfig(t)
@@ -112,9 +198,6 @@ func TestGetTeacherTitleReal(t *testing.T) {
 			}
 			t.Logf("教师 %q 查询到的职称: %q", tc.teacher, title)
 
-			if title != "" && !teacherTitleIsAllowed(title) {
-				t.Fatalf("返回的职称 %q 不在允许列表中: %v", title, teacherTitleAllowedTitles)
-			}
 			if tc.wantEmpty && title != "" {
 				t.Fatalf("教师 %q 应无法查明职称并返回空字符串，实际返回 %q", tc.teacher, title)
 			}

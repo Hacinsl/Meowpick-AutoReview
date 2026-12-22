@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,8 +24,9 @@ const (
 	teacherTitleFetchMaxRunes = 8000
 )
 
-// teacherTitleAllowedTitles 允许返回的职称集合
-var teacherTitleAllowedTitles = []string{
+// teacherTitleAllowedSuggestedTitles 建议大模型优先选择的常见职称列表，
+// 不再限制最终返回值必须属于该列表；列表外的可信职称会原样返回。
+var teacherTitleAllowedSuggestedTitles = []string{
 	"教授",
 	"准副教授",
 	"副教授",
@@ -40,36 +40,94 @@ var teacherTitleAllowedTitles = []string{
 	"助理研究员",
 }
 
-// teacherTitleNameSuffixes 可用于从教师姓名中剥离的职称后缀，按字数从长到短排序，
-// 避免「准聘副教授」被「副教授」截断、「助理教授」被「教授」截断。
-var teacherTitleNameSuffixes = func() []string {
-	suffixes := append([]string(nil), teacherTitleAllowedTitles...)
-	sort.SliceStable(suffixes, func(i, j int) bool {
-		return utf8.RuneCountInString(suffixes[i]) > utf8.RuneCountInString(suffixes[j])
-	})
-	return suffixes
-}()
-
-// stripTeacherNameTitleSuffix 清洗误写进教师姓名的职称后缀，如「袁龙图讲师」->「袁龙图」。
-// 返回清洗后的姓名以及被剥离的职称；未发生清洗时职称为空字符串。
-func stripTeacherNameTitleSuffix(name string) (cleanName, suffix string) {
-	name = strings.TrimSpace(name)
-	for _, title := range teacherTitleNameSuffixes {
-		if !strings.HasSuffix(name, title) {
-			continue
-		}
-		base := strings.TrimSpace(strings.TrimSuffix(name, title))
-		if base == "" {
-			continue
-		}
-		return base, title
-	}
-	return name, ""
-}
-
 var teacherTitleHTTPClient = &http.Client{Timeout: 90 * time.Second}
 
-const teacherTitleSystemPrompt = `你是华东师范大学教师信息调研助手，负责查明指定教师在华东师范大学担任的职称。
+const teacherNameCleanSystemPrompt = `你是华东师范大学教师姓名清洗助手，负责把误写进教师姓名里的职称、职务、头衔等后缀剥离出来。
+
+输入是一个教师姓名，例如「袁龙图讲师」「张心雨 准聘副教授」。职称种类繁多且由用户自定义，不要依赖固定列表。
+
+要求：
+1. 只删除姓名末尾误写的后缀（包括其前后可能存在的空格、括号等），得到纯姓名；不得改动姓名本身的任何字。
+2. 若输入中没有后缀，原样返回姓名。
+3. 只输出 JSON 对象，格式为 {"name":"清洗后的姓名","title":"被删除的后缀"}；没有后缀时 title 为空字符串。
+4. 不要输出解释、Markdown 代码围栏或其他文字。`
+
+// cleanTeacherName 调用大模型完成职称清洗：把误写进教师姓名的职称后缀剥离出来，
+// 如「袁龙图讲师」->「袁龙图」和「讲师」。只发起一次不带工具的单轮 Chat Completion 请求。
+// 姓名本身没有变化时 title 为空字符串。
+func cleanTeacherName(teacherName string) (cleanName, title string, err error) {
+	teacherName = strings.TrimSpace(teacherName)
+	if teacherName == "" {
+		return "", "", nil
+	}
+	if c == nil {
+		return "", "", fmt.Errorf("config is not loaded")
+	}
+	apiKey := strings.TrimSpace(c.DsAPIKey)
+	if apiKey == "" {
+		return "", "", fmt.Errorf("dsAPIKey is required")
+	}
+	apiBase := strings.TrimSpace(c.DsAPIBase)
+	if apiBase == "" {
+		return "", "", fmt.Errorf("dsAPIBase is required")
+	}
+
+	chatURL, _, _ := teacherTitleEndpoints(apiBase)
+	messages := []teacherTitleMessage{
+		{Role: "system", Content: teacherNameCleanSystemPrompt},
+		{Role: "user", Content: teacherName},
+	}
+	log.Debug("Cleaning teacher name %q with single-turn chat", teacherName)
+	msg, err := teacherTitleChat(chatURL, apiKey, messages, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("clean teacher name chat failed: %w", err)
+	}
+	cleanName, title, ok := teacherNameCleanParseAnswer(msg.Content, teacherName)
+	if !ok {
+		return "", "", fmt.Errorf("invalid teacher name cleaning answer for %q: %s", teacherName, teacherTitleTruncateRunes(msg.Content, 200))
+	}
+	log.Debug("Cleaned teacher name %q -> %q (title %q)", teacherName, cleanName, title)
+	return cleanName, title, nil
+}
+
+// teacherNameCleanParseAnswer 解析大模型返回的职称清洗结果。
+// 清洗后的姓名必须非空且只能是原姓名的前缀（只允许删除后缀，禁止改写姓名）。
+func teacherNameCleanParseAnswer(content, original string) (cleanName, title string, ok bool) {
+	cleaned := teacherTitleStripCodeFence(content)
+	cleaned = strings.TrimSpace(cleaned)
+	cleaned = strings.Trim(cleaned, "`\"'“”‘’ \n\r\t")
+	if cleaned == "" || strings.EqualFold(cleaned, "null") {
+		return "", "", false
+	}
+
+	var obj struct {
+		Name  string `json:"name"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &obj); err == nil {
+		return teacherNameCleanValidate(obj.Name, obj.Title, original)
+	}
+	return teacherNameCleanValidate(cleaned, "", original)
+}
+
+func teacherNameCleanValidate(name, title, original string) (string, string, bool) {
+	name = strings.TrimSpace(name)
+	name = strings.Trim(name, "`\"'“”‘’")
+	title = strings.TrimSpace(title)
+	title = strings.Trim(title, "`\"'“”‘’")
+	if name == "" {
+		return "", "", false
+	}
+	if name != original && !strings.HasPrefix(original, name) {
+		return "", "", false
+	}
+	if name == original {
+		return name, "", true
+	}
+	return name, title, true
+}
+
+var teacherTitleSystemPrompt = fmt.Sprintf(`你是华东师范大学教师信息调研助手，负责查明指定教师在华东师范大学担任的职称。
 
 你可以使用以下工具：
 - web_search：联网搜索网页，返回标题、链接、摘要等内容
@@ -80,9 +138,9 @@ const teacherTitleSystemPrompt = `你是华东师范大学教师信息调研助�
 2. 优先搜索华东师范大学官网域名（可在 query 中使用 site:ecnu.edu.cn），例如院系师资队伍页面、教师个人主页、学校新闻等。
 3. 注意区分同名教师，必须确认网页中的姓名、所在单位与华东师范大学的这位教师一致。
 4. 只有在可信来源（华东师范大学官网页面或权威官方渠道）中明确写明该教师姓名、所在单位与职称时，才可确认职称；不得凭常识、推断、同名信息或模糊表述猜测。
-5. 最终职称必须是以下之一：教授、准副教授、副教授、准聘副教授、讲师、助理教授、助教、研究员、青年研究员、副研究员、助理研究员。
+5. 最终职称优先选用以下常见职称名称（若来源中的职称与此不同但表述等价，可选择更规范的写法）：%s；若来源中的职称不在该列表中，请照实输出来源中的职称名称，不要强行归入列表。
 6. 宁缺毋滥：若经过检索仍无法确认，或证据不足以排除同名教师、来源不可信，则输出空字符串，不要猜测或强行选择最接近的职称。
-7. 最终只输出职称本身，不要输出解释、标点或其他文字；无法确认时输出空字符串。`
+7. 最终只输出职称本身，不要输出解释、标点或其他文字；无法确认时输出空字符串。`, strings.Join(teacherTitleAllowedSuggestedTitles, "、"))
 
 type teacherTitleMessage struct {
 	Role       string                 `json:"role"`
@@ -140,8 +198,9 @@ type teacherTitleSearchOutput struct {
 // getTeacherTitle 通过 OpenAI 兼容的 Chat Completion 接口运行一个小型 Agent，
 // 仅提供联网搜索与网页抓取两个工具，尽力查明指定教师在华东师范大学的职称。
 //
-// 返回值只可能是 teacherTitleAllowedTitles 中的一项；若无法确认或达到工具调用
-// 轮次上限仍没有可信职称则返回空字符串（宁缺毋滥，不强制给出结论）。
+// 返回值优先为 teacherTitleAllowedSuggestedTitles 中的一项，可信来源中的职称不在列表内时
+// 原样返回；若无法确认或达到工具调用轮次上限仍没有可信职称则返回空字符串
+// （宁缺毋滥，不强制给出结论）。
 // error 仅表示参数缺失、接口调用失败等过程性错误。
 func getTeacherTitle(teacherName string) (string, error) {
 	teacherName = strings.TrimSpace(teacherName)
@@ -189,7 +248,7 @@ func getTeacherTitle(teacherName string) (string, error) {
 			messages = append(messages, msg)
 			messages = append(messages, teacherTitleMessage{
 				Role:    "user",
-				Content: "请严格按职称列表作答：若能确认，只输出职称本身；若无法确认，只输出空字符串。",
+				Content: "请只输出职称本身（优先使用常见职称列表内的名称）；若能确认，不要输出解释或其他文字；若无法确认，只输出空字符串。",
 			})
 			continue
 		}
@@ -505,22 +564,29 @@ func teacherTitleExtractAPIError(data []byte) string {
 	return "empty response body"
 }
 
-// teacherTitleParseAnswer 从模型最终回答中解析职称，成功时返回合法职称与 true。
-func teacherTitleParseAnswer(content string) (string, bool) {
+// teacherTitleStripCodeFence 去掉模型回答外层的 Markdown 代码围栏（如 ```json ... ```）。
+func teacherTitleStripCodeFence(content string) string {
 	cleaned := strings.TrimSpace(content)
-	// 先去掉 Markdown 代码围栏（如 ```json ... ```），再去除首尾引号等包裹字符
-	if strings.HasPrefix(cleaned, "```") {
-		lines := strings.Split(cleaned, "\n")
-		if len(lines) >= 2 {
-			lines = lines[1:]
-			lastIdx := len(lines) - 1
-			if strings.HasSuffix(strings.TrimSpace(lines[lastIdx]), "```") {
-				lines[lastIdx] = strings.TrimSuffix(lines[lastIdx], "```")
-			}
-			cleaned = strings.Join(lines, "\n")
-		}
+	if !strings.HasPrefix(cleaned, "```") {
+		return cleaned
 	}
-	cleaned = strings.TrimSpace(cleaned)
+	lines := strings.Split(cleaned, "\n")
+	if len(lines) < 2 {
+		return cleaned
+	}
+	lines = lines[1:]
+	lastIdx := len(lines) - 1
+	if strings.HasSuffix(strings.TrimSpace(lines[lastIdx]), "```") {
+		lines[lastIdx] = strings.TrimSuffix(lines[lastIdx], "```")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// teacherTitleParseAnswer 从模型最终回答中解析职称，成功时返回职称字符串与 true。
+// 职称不限定于 teacherTitleAllowedSuggestedTitles，但必须是简短的职称名称而非解释性文字。
+func teacherTitleParseAnswer(content string) (string, bool) {
+	// 先去掉 Markdown 代码围栏（如 ```json ... ```），再去除首尾引号等包裹字符
+	cleaned := strings.TrimSpace(teacherTitleStripCodeFence(content))
 	cleaned = strings.Trim(cleaned, "`\"'“”‘’ \n\r\t")
 	if cleaned == "" || strings.EqualFold(cleaned, "null") {
 		return "", false
@@ -559,12 +625,24 @@ func teacherTitleParseAnswer(content string) (string, bool) {
 func teacherTitleNormalizeTitle(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	s = strings.Trim(s, "\"“”'`*。.，,；;")
-	for _, title := range teacherTitleAllowedTitles {
-		if s == title {
-			return title, true
+	if s == "" || strings.EqualFold(s, "null") {
+		return "", false
+	}
+	if teacherTitleLooksUndetermined(s) {
+		return "", false
+	}
+	if utf8.RuneCountInString(s) > 20 {
+		return "", false
+	}
+	if strings.ContainsAny(s, "\n\r\t，。；：、,;:") {
+		return "", false
+	}
+	for _, kw := range []string{"该教师", "这位", "根据", "官网", "信息显示", "任职于", "担任"} {
+		if strings.Contains(s, kw) {
+			return "", false
 		}
 	}
-	return "", false
+	return s, true
 }
 
 // teacherTitleLooksUndetermined 判断模型回答是否表示无法确认。

@@ -76,13 +76,18 @@ func reviewProposal(p *Proposal) (passed bool, rejectReason string, err error) {
 	}
 
 	course := p.Course
-	// 部分提案会把职称写进教师姓名（如「袁龙图讲师」），先剥离职称后缀再参与匹配
+	// 部分提案会把职称写进教师姓名（如「袁龙图讲师」），先接入大模型单轮对话清洗职称后缀再参与匹配
 	for _, t := range course.Teachers {
 		if t == nil {
 			continue
 		}
-		if clean, suffix := stripTeacherNameTitleSuffix(t.Name); suffix != "" {
-			log.Warn("Stripped teacher title suffix from name: %q -> %q (title %q)", strings.TrimSpace(t.Name), clean, suffix)
+		rawName := strings.TrimSpace(t.Name)
+		clean, title, err := cleanTeacherName(rawName)
+		if err != nil {
+			return false, "", fmt.Errorf("clean teacher name %q: %w", rawName, err)
+		}
+		if clean != rawName {
+			log.Warn("Cleaned teacher name with title suffix: %q -> %q (title %q)", rawName, clean, title)
 			t.Name = clean
 		}
 	}
