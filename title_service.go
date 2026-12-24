@@ -51,11 +51,29 @@ var teacherTitleSystemPrompt = fmt.Sprintf(`你是华东师范大学教师信息
 工作要求：
 1. 只能依据工具返回的真实网页内容作答，禁止凭记忆猜测。
 2. 优先搜索华东师范大学官网域名（可在 query 中使用 site:ecnu.edu.cn），例如院系师资队伍页面、教师个人主页、学校新闻等。
-3. 注意区分同名教师，必须确认网页中的姓名、所在单位与华东师范大学的这位教师一致。
-4. 只有在可信来源（华东师范大学官网页面或权威官方渠道）中明确写明该教师姓名、所在单位与职称时，才可确认职称；不得凭常识、推断、同名信息或模糊表述猜测。
-5. 最终职称优先选用以下常见职称名称（若来源中的职称与此不同但表述等价，可选择更规范的写法）：%s；若来源中的职称不在该列表中，请照实输出来源中的职称名称，不要强行归入列表。
-6. 宁缺毋滥：若经过检索仍无法确认，或证据不足以排除同名教师、来源不可信，则输出空字符串，不要猜测或强行选择最接近的职称。
-7. 最终只输出职称本身，不要输出解释、标点或其他文字；无法确认时输出空字符串。`, strings.Join(teacherTitleAllowedSuggestedTitles, "、"))
+3. 学校存在不同学院的重名教师（例如软件工程学院与化学学院都有「张敏」老师）。用户可能会一并提供所授课程名称与开课院系，但这些信息仅供参考，不能视为教师真实归属单位的定论：教师可能跨院系开课或挂靠其他单位，其所在学院与开课院系不一致是正常现象。你可以在搜索词中加入开课院系或课程名称作为辅助线索（例如「华东师范大学 开课院系 姓名 职称」），并优先查看相关院系的师资队伍页面，但不要因为教师所在单位与开课院系不同就直接排除该候选人或否定相关证据。
+4. 注意区分同名教师，必须确认网页中的姓名、所在单位与华东师范大学的这位教师一致。当存在多个同名候选人且开课院系、课程信息指向不一，或开课院系与候选人所在单位不同时，应进一步检索核实，结合多种线索（如官网师资页面、课程相关新闻、研究方向等）综合判断。
+5. 只有在可信来源（华东师范大学官网页面或权威官方渠道）中明确写明该教师姓名、所在单位与职称时，才可确认职称；不得凭常识、推断、同名信息或模糊表述猜测。
+6. 最终职称优先选用以下常见职称名称（若来源中的职称与此不同但表述等价，可选择更规范的写法）：%s；若来源中的职称不在该列表中，请照实输出来源中的职称名称，不要强行归入列表。
+7. 宁缺毋滥：若经过检索仍无法确认，或证据不足以区分同名教师、来源不可信，则输出空字符串，不要猜测或强行选择最接近的职称。
+8. 最终只输出职称本身，不要输出解释、标点或其他文字；无法确认时输出空字符串。`, strings.Join(teacherTitleAllowedSuggestedTitles, "、"))
+
+// teacherTitleUserMessage 组装发给大模型的提问，附带课程名称与开课院系以区分同名教师。
+func teacherTitleUserMessage(teacherName, courseName, department string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "请查明华东师范大学教师「%s」的职称。", teacherName)
+	if courseName != "" || department != "" {
+		b.WriteString("\n辅助信息（用于区分同名教师）：")
+		if department != "" {
+			fmt.Fprintf(&b, "\n- 开课院系：%s", department)
+		}
+		if courseName != "" {
+			fmt.Fprintf(&b, "\n- 所授课程：%s", courseName)
+		}
+		b.WriteString("\n以上信息仅供参考，仅用于辅助区分同名教师：教师可能跨院系开课，所在学院与开课院系不一致也属正常，请勿仅凭此直接排除候选人。")
+	}
+	return b.String()
+}
 
 // TeacherTitleService 提供教师姓名职称清洗与教师职称联网调研能力。
 type TeacherTitleService struct {
@@ -141,13 +159,16 @@ func teacherNameCleanValidate(name, title, original string) (string, string, boo
 
 // ResolveTitle 通过 OpenAI 兼容的 Chat Completion 接口运行一个小型 Agent，
 // 仅提供联网搜索与网页抓取两个工具，尽力查明指定教师在华东师范大学的职称。
+// 查询上下文中可附带课程名称与开课院系，用于排除不同学院的重名教师干扰。
 //
 // 返回值优先为 teacherTitleAllowedSuggestedTitles 中的一项，可信来源中的职称不在列表内时
 // 原样返回；若无法确认或达到工具调用轮次上限仍没有可信职称则返回空字符串
 // （宁缺毋滥，不强制给出结论）。
 // error 仅表示参数缺失、接口调用失败等过程性错误。
-func (s *TeacherTitleService) ResolveTitle(teacherName string) (string, error) {
+func (s *TeacherTitleService) ResolveTitle(teacherName, courseName, department string) (string, error) {
 	teacherName = strings.TrimSpace(teacherName)
+	courseName = strings.TrimSpace(courseName)
+	department = strings.TrimSpace(department)
 	if teacherName == "" {
 		return "", fmt.Errorf("teacher name is empty")
 	}
@@ -155,10 +176,16 @@ func (s *TeacherTitleService) ResolveTitle(teacherName string) (string, error) {
 		return "", fmt.Errorf("config is not loaded")
 	}
 
+	oriQuestion := fmt.Sprintf("华东师范大学教师%s的职称", teacherName)
+	if department != "" {
+		oriQuestion = fmt.Sprintf("华东师范大学%s教师%s的职称", department, teacherName)
+	}
+	oriQuestion = teacherTitleTruncateRunes(oriQuestion, 128)
+
 	tools := teacherTitleToolDefinitions()
 	messages := []teacherTitleMessage{
 		{Role: "system", Content: teacherTitleSystemPrompt},
-		{Role: "user", Content: fmt.Sprintf("请查明华东师范大学教师「%s」的职称。", teacherName)},
+		{Role: "user", Content: teacherTitleUserMessage(teacherName, courseName, department)},
 	}
 
 	maxToolRounds := s.maxToolRounds
@@ -196,7 +223,7 @@ func (s *TeacherTitleService) ResolveTitle(teacherName string) (string, error) {
 		for _, call := range msg.ToolCalls {
 			log.Debug("Teacher title query for %q: round %d calls tool %s(%s)", teacherName, round+1, call.Function.Name,
 				teacherTitleTruncateRunes(call.Function.Arguments, 300))
-			result := s.runTool(call, teacherName)
+			result := s.runTool(call, oriQuestion)
 			messages = append(messages, teacherTitleMessage{
 				Role:       "tool",
 				ToolCallID: call.ID,
@@ -258,7 +285,7 @@ func teacherTitleToolDefinitions() []teacherTitleTool {
 }
 
 // runTool 执行模型发起的一次工具调用，返回给模型的 JSON 字符串。
-func (s *TeacherTitleService) runTool(call teacherTitleToolCall, teacherName string) string {
+func (s *TeacherTitleService) runTool(call teacherTitleToolCall, oriQuestion string) string {
 	switch call.Function.Name {
 	case "web_search":
 		var args struct {
@@ -270,8 +297,8 @@ func (s *TeacherTitleService) runTool(call teacherTitleToolCall, teacherName str
 			log.Warn("Invalid web_search arguments: %s", err)
 			return teacherTitleErrorJSON(fmt.Errorf("invalid web_search arguments: %w", err))
 		}
-		query := strings.TrimSpace(args.Query)
-		if query == "" {
+		searchQuery := strings.TrimSpace(args.Query)
+		if searchQuery == "" {
 			log.Warn("web_search called without query")
 			return teacherTitleErrorJSON(fmt.Errorf("query is required"))
 		}
@@ -282,16 +309,12 @@ func (s *TeacherTitleService) runTool(call teacherTitleToolCall, teacherName str
 		if count > 10 {
 			count = 10
 		}
-		oriQuestion := teacherTitleTruncateRunes(
-			fmt.Sprintf("华东师范大学教师%s的职称", teacherName), 128,
-		)
-
-		results, err := s.web.WebSearch(query, count, args.NeedContent, oriQuestion)
+		results, err := s.web.WebSearch(searchQuery, count, args.NeedContent, oriQuestion)
 		if err != nil {
 			log.Error("Teacher title web_search failed: %s", err)
 			return teacherTitleErrorJSON(err)
 		}
-		log.Debug("Teacher title web_search %q returned %d result(s): %s", query, len(results), describeSearchResults(results, 5))
+		log.Debug("Teacher title web_search %q returned %d result(s): %s", searchQuery, len(results), describeSearchResults(results, 5))
 		outputs := make([]webSearchResult, 0, len(results))
 		for _, r := range results {
 			item := webSearchResult{

@@ -215,7 +215,7 @@ func (r *Reviewer) matchTeachers(teachers []*Teacher, lesson byytapi.LessonSearc
 			titles[t] = title
 			continue
 		}
-		title, err := r.titles.ResolveTitle(name)
+		title, err := r.titles.ResolveTitle(name, lesson.Course.NameZh, lesson.OpenDepartment.NameZh)
 		if err != nil {
 			return false, fmt.Errorf("get teacher title for %q: %w", name, err)
 		}

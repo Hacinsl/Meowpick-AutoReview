@@ -81,7 +81,7 @@ func TestGetTeacherTitleMaxRoundsLeavesEmpty(t *testing.T) {
 
 	svc := NewTeacherTitleService(&Config{DsAPIBase: srv.URL, DsAPIKey: "test-key"})
 
-	title, err := svc.ResolveTitle("宋宁")
+	title, err := svc.ResolveTitle("宋宁", "", "")
 	if err != nil {
 		t.Fatalf("ResolveTitle error: %v", err)
 	}
@@ -90,6 +90,55 @@ func TestGetTeacherTitleMaxRoundsLeavesEmpty(t *testing.T) {
 	}
 	if got := int(atomic.LoadInt32(&chatCalls)); got != teacherTitleMaxToolRounds {
 		t.Fatalf("chat 调用次数 = %d，期望 %d", got, teacherTitleMaxToolRounds)
+	}
+}
+
+// TestTeacherTitleQueryIncludesCourseContext 验证课程名称与开课院系会随提问一起发给大模型，
+// 用于区分不同学院的重名教师。
+func TestTeacherTitleQueryIncludesCourseContext(t *testing.T) {
+	var userContent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				userContent = m.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"finish_reason": "stop",
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": "教授",
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	svc := NewTeacherTitleService(&Config{DsAPIBase: srv.URL, DsAPIKey: "test-key"})
+	title, err := svc.ResolveTitle("张敏", "化学原理", "化学学院")
+	if err != nil {
+		t.Fatalf("ResolveTitle error: %v", err)
+	}
+	if title != "教授" {
+		t.Fatalf("ResolveTitle = %q, want %q", title, "教授")
+	}
+	for _, want := range []string{"张敏", "化学学院", "化学原理"} {
+		if !strings.Contains(userContent, want) {
+			t.Errorf("用户提问中应包含 %q，实际为：%s", want, userContent)
+		}
 	}
 }
 
@@ -187,7 +236,7 @@ func TestGetTeacherTitleReal(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			title, err := svc.ResolveTitle(tc.teacher)
+			title, err := svc.ResolveTitle(tc.teacher, "", "")
 			if err != nil {
 				t.Fatalf("ResolveTitle(%q) error: %v", tc.teacher, err)
 			}
